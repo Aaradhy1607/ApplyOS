@@ -2,10 +2,11 @@
 
 ApplyOS is an open-source job application workspace that brings your career profile, application tracking, AI-assisted writing, outreach, and browser-based form filling into one place.
 
-![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
-![Backend: FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688)
-![Frontend: Next.js](https://img.shields.io/badge/Frontend-Next.js-black)
-![Extension: Manifest V3](https://img.shields.io/badge/Extension-Manifest%20V3-4285F4)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-ApplyOS-2563EB?logo=vercel&logoColor=white)](https://apply-os-black.vercel.app)
+![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)
+![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi)
+![Gemini AI](https://img.shields.io/badge/Gemini%20AI-Google-4285F4?logo=googlegemini)
 
 ## Features
 
@@ -131,11 +132,17 @@ npm run build
 
 ## Screenshots
 
-Add current product screenshots under `docs/screenshots/` and update these image paths:
+| Dashboard | Job Tracker |
+| --- | --- |
+| ![ApplyOS dashboard with application metrics and pipeline](./Screenshots/ss1.PNG "Dashboard")<br>**Dashboard.** Review application metrics, hiring stages, and quick actions. | ![Job tracker with application statuses and ATS match scores](./Screenshots/ss2.PNG "Job Tracker")<br>**Job Tracker.** Search applications, update hiring stages, and launch resume tailoring. |
 
-| Dashboard | Profile Vault | Studio |
-| --- | --- | --- |
-| ![Dashboard screenshot](docs/screenshots/dashboard.png) | ![Profile Vault screenshot](docs/screenshots/profile-vault.png) | ![Studio screenshot](docs/screenshots/studio.png) |
+| AI Resume Studio | Outreach & Gmail |
+| --- | --- |
+| ![AI Resume and Cover Letter Studio with tailored resume preview](./Screenshots/ss3.PNG "AI Resume Studio")<br>**AI Resume Studio.** Tailor resume content, review match keywords, and prepare PDF exports. | ![Outreach verification queue and Gmail integration](./Screenshots/ss4.PNG "Outreach and Gmail")<br>**Outreach & Gmail.** Verify cold email drafts and connect Gmail for sending and sync. |
+
+| Profile Vault | Chrome Extension |
+| --- | --- |
+| ![Profile Vault with personal and contact details](./Screenshots/ss5.PNG "Profile Vault")<br>**Profile Vault.** Manage the profile information used for resume tailoring and form autofill. | ![Chrome Extension setup and live autofill payload preview](./Screenshots/ss6.PNG "Chrome Extension")<br>**Chrome Extension.** Set up the Manifest V3 extension and inspect its autofill payload. |
 
 ## Roadmap and good first issues
 
