@@ -83,10 +83,18 @@ def _call_gemini_json(prompt: str) -> dict[str, Any] | None:
                 response_mime_type="application/json",
             ),
         )
-        if response.text:
-            return _extract_json_block(response.text)
-    except Exception as exc:
-        logger.warning("Gemini JSON generation failed, falling back: %s", exc)
+        if not response.text:
+            logger.warning(
+                "Gemini JSON generation returned no text (model=%s); using template fallback.",
+                settings.gemini_model,
+            )
+            return None
+        return _extract_json_block(response.text)
+    except Exception:
+        logger.exception(
+            "Gemini JSON generation failed (model=%s); using template fallback.",
+            settings.gemini_model,
+        )
     return None
 
 
@@ -101,10 +109,18 @@ def _call_gemini_text(prompt: str) -> str | None:
             contents=prompt,
             config=types.GenerateContentConfig(temperature=0.45),
         )
-        if response.text:
-            return response.text.strip()
-    except Exception as exc:
-        logger.warning("Gemini text generation failed, falling back: %s", exc)
+        if not response.text:
+            logger.warning(
+                "Gemini text generation returned no text (model=%s); using template fallback.",
+                settings.gemini_model,
+            )
+            return None
+        return response.text.strip()
+    except Exception:
+        logger.exception(
+            "Gemini text generation failed (model=%s); using template fallback.",
+            settings.gemini_model,
+        )
     return None
 
 

@@ -1,6 +1,18 @@
+import logging
 from functools import lru_cache
+from typing import Any
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEPRECATED_GEMINI_MODELS = {
+    "gemini-2.0-flash": DEFAULT_GEMINI_MODEL,
+    "gemini-2.5-flash": DEFAULT_GEMINI_MODEL,
+}
 
 DEFAULT_CORS_ORIGINS = (
     "http://localhost:3000",
@@ -17,7 +29,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./applyos.db"
     redis_url: str = "redis://localhost:6379/0"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = DEFAULT_GEMINI_MODEL
     google_client_id: str = ""
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/api/outreach/gmail/callback"
@@ -29,6 +41,28 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator("gemini_api_key", mode="before")
+    @classmethod
+    def strip_gemini_api_key(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("gemini_model", mode="before")
+    @classmethod
+    def normalize_gemini_model(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+
+        model = value.strip()
+        replacement = DEPRECATED_GEMINI_MODELS.get(model)
+        if replacement:
+            logger.warning(
+                "Configured Gemini model %r is retired; using %s instead.",
+                model,
+                replacement,
+            )
+            return replacement
+        return model
 
     @property
     def cors_origin_list(self) -> list[str]:
