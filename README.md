@@ -1,54 +1,111 @@
 # ApplyOS
 
-**ApplyOS** is an AI-powered job application operating system featuring a **Profile Vault**, **Gemini AI Resume & Cover Letter Studio**, **ATS-friendly PDF Generation**, **Application Tracker & Analytics**, and a **Chrome Extension (Manifest V3) Form Auto-Filler**.
+ApplyOS is an open-source job application workspace that brings your career profile, application tracking, AI-assisted writing, outreach, and browser-based form filling into one place.
 
-## Project Structure
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
+![Backend: FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688)
+![Frontend: Next.js](https://img.shields.io/badge/Frontend-Next.js-black)
+![Extension: Manifest V3](https://img.shields.io/badge/Extension-Manifest%20V3-4285F4)
 
-```text
-applyos/
-├── frontend/          # Next.js (App Router) + Tailwind CSS (Clean White/Blue UI)
-├── backend/           # FastAPI (Python) + Gemini API + PDF Generation
-├── extension/         # Chrome Extension (Manifest V3 - Form Auto-Filler)
-└── docker-compose.yml # PostgreSQL + Redis + Backend setup
+## Features
+
+- **Profile Vault** — Keep contact details, experience, education, skills, and reusable application answers in one profile.
+- **AI Resume & Cover Letter Studio** — Tailor resume content, generate cover letters, and export application documents as PDFs. Gemini is optional; local template fallbacks keep the workflows usable without an API key.
+- **Cold Email & Gmail OAuth Sync** — Draft outreach emails, review them before sending, send through Gmail, and sync job-related messages.
+- **Chrome Extension Auto-Filler** — Fill supported application form fields from your Profile Vault, draft answers to screening questions, and save job details to your tracker.
+- **Verification Queue** — Review generated outreach drafts before sending.
+- **Application Tracker & Analytics** — Track application stages and see pipeline summaries.
+
+## Technology
+
+| Area | Technologies |
+| --- | --- |
+| Frontend | Next.js 15, React 19, TypeScript, Tailwind CSS |
+| API | Python 3.12+, FastAPI, Pydantic |
+| Data and cache | SQLite for local development; PostgreSQL and Redis in Docker Compose |
+| AI and documents | Google Gemini API, ReportLab PDF generation |
+| Email integration | Google OAuth 2.0 and Gmail API |
+| Browser integration | Chrome Extension Manifest V3 |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Browser[Next.js web app] -->|HTTP API| API[FastAPI backend]
+    Extension[Chrome extension] -->|Profile and autofill API| API
+    API --> DB[(SQLite or PostgreSQL)]
+    API --> Cache[(Redis, optional locally)]
+    API --> Gemini[Gemini API, optional]
+    API --> Gmail[Gmail API via Google OAuth]
 ```
 
----
+The backend exposes its interactive API documentation at `http://localhost:8000/docs`. The browser app and the extension communicate with the backend over the local API.
 
-## 1. Quick Start with Docker Compose (PostgreSQL + Redis + Backend)
+## Local setup
 
-1. Copy `.env.example` to `.env` and add your `GEMINI_API_KEY`:
-   ```bash
-   cp .env.example .env
-   ```
-2. Start PostgreSQL, Redis, and the FastAPI backend:
-   ```bash
-   docker compose up --build
-   ```
-   - Backend API & Swagger docs: `http://localhost:8000/docs`
-   - Health check: `http://localhost:8000/health`
+### Prerequisites
 
----
+- Python 3.12 or newer
+- Node.js and npm
+- Google Chrome (to load the extension)
+- Optional: a Gemini API key for live AI generation
+- Optional: a Google Cloud OAuth client for Gmail features
 
-## 2. Running Backend Locally (without Docker)
+### 1. Configure environment variables
 
-When `DATABASE_URL` is unset or points to SQLite (`sqlite:///./applyos.db`), the backend runs cleanly with SQLite and an automatic in-memory fallback for Redis:
+From the repository root, copy the example file and edit the values you need:
 
 ```powershell
-cd backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+Copy-Item .env.example .env
 ```
 
-Run backend tests:
+At minimum, local defaults use SQLite and the API URLs shown below. To use live Gemini generation, set `GEMINI_API_KEY`. Without it, AI workflows use template or profile-based fallbacks.
+
+Next.js reads environment files from the frontend directory, so create `frontend\.env.local` with:
+
+```dotenv
+NEXT_PUBLIC_API_URL=http://localhost:8000
+```
+
+Do not commit `.env` or `frontend\.env.local`; both contain local configuration and are ignored by Git.
+
+### 2. Configure Google Cloud OAuth for Gmail (optional)
+
+1. In Google Cloud Console, create or select a project and enable the Gmail API.
+2. Configure the OAuth consent screen and add your Google account as a test user if the app is in testing mode.
+3. Create an OAuth client ID for a **Web application**.
+4. Add this exact authorized redirect URI:
+   `http://localhost:8000/api/outreach/gmail/callback`
+5. Copy the client ID and secret into `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Keep `GOOGLE_REDIRECT_URI` set to the same callback URL.
+
+Restart the backend after changing environment settings. Gmail connection and synchronization require this OAuth configuration.
+
+### 3. Start the backend
+
+From the repository root, create a virtual environment and install the backend dependencies:
+
 ```powershell
-cd backend
-.\.venv\Scripts\python.exe -m pytest -v
+python -m venv backend\.venv
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 ```
 
-> **Note:** If `GEMINI_API_KEY` is not set, AI endpoints transparently run in `template_fallback` mode so every workflow and PDF export remains testable out of the box.
+Start the API from the repository root so it reads the root `.env` file:
 
----
+```powershell
+backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --port 8000
+```
 
-## 3. Running Frontend (Next.js App Router)
+Check `http://localhost:8000/health` or open `http://localhost:8000/docs`.
+
+Run the backend tests from a second terminal:
+
+```powershell
+backend\.venv\Scripts\python.exe -m pytest -v backend
+```
+
+### 4. Start the frontend
+
+In another terminal:
 
 ```powershell
 cd frontend
@@ -56,20 +113,42 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`:
-- `/` — Dashboard & Pipeline Analytics (+ Synced Gmail Job Feed)
-- `/applications` — Job Application Tracker (with JD Auto-Parser)
-- `/studio` — AI Resume, Cover Letter & Cold Email Studio + PDF Downloads
-- `/outreach` — Cold Email Verification Queue & Gmail OAuth2 Integration
-- `/profile` — Profile Vault (Personal Info, Experience, Education, Skills, Q&A)
-- `/extension` — Chrome Extension Setup & Live Payload Inspector
+Open `http://localhost:3000`. The app includes the dashboard, application tracker, Profile Vault, Studio, outreach, and extension setup pages.
 
----
+To verify a production build:
 
-## 4. Loading the Chrome Extension (Manifest V3)
+```powershell
+npm run build
+```
 
-1. Open `chrome://extensions` in Google Chrome.
-2. Enable **Developer mode** (top right).
-3. Click **Load unpacked** and select `applyos/extension`.
-4. Pin **ApplyOS** and click **Sync** in the popup to connect to `http://localhost:8000`.
-5. Navigate to any job application form and click **Auto-Fill This Page**, generate AI answers for screening questions, or click **Save Current Page** to add the job to your tracker.
+### 5. Load the unpacked Chrome extension
+
+1. Start the backend and frontend.
+2. Open `chrome://extensions` in Chrome and enable **Developer mode**.
+3. Select **Load unpacked** and choose the repository's `extension` folder.
+4. Pin ApplyOS, open its popup, and sync your profile.
+5. Visit a job application page and use the extension to fill supported fields or save the page to your tracker.
+
+## Screenshots
+
+Add current product screenshots under `docs/screenshots/` and update these image paths:
+
+| Dashboard | Profile Vault | Studio |
+| --- | --- | --- |
+| ![Dashboard screenshot](docs/screenshots/dashboard.png) | ![Profile Vault screenshot](docs/screenshots/profile-vault.png) | ![Studio screenshot](docs/screenshots/studio.png) |
+
+## Roadmap and good first issues
+
+Contributions are welcome. Good first issues include:
+
+- Improve Workday and Lever form selectors in the Chrome extension.
+- Add DOCX resume export.
+- Add a dark mode toggle.
+- Expand the automated test coverage for API and extension workflows.
+- Improve setup documentation and accessibility.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and pull request guidance. Please report bugs and propose features with the templates in `.github/ISSUE_TEMPLATE/`.
+
+## License
+
+ApplyOS is released under the [MIT License](LICENSE).
