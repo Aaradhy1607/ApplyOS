@@ -27,6 +27,26 @@ def test_health(client: TestClient):
     assert data["database"] == "connected"
 
 
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://apply-os-black.vercel.app",
+        "https://apply-os-git-preview-yashita72.vercel.app",
+        "http://localhost:3000",
+    ],
+)
+def test_cors_allows_frontend_origins(client: TestClient, origin: str):
+    res = client.options(
+        "/health",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert res.status_code == 200
+    assert res.headers["access-control-allow-origin"] == origin
+
+
 def test_profile_get_and_update(client: TestClient):
     res = client.get("/api/profile")
     assert res.status_code == 200

@@ -11,8 +11,15 @@ import type {
   UserProfile,
 } from "@/types/applyos";
 
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000";
+const configuredApiBaseUrl =
+  process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_API_BASE_URL;
+
+export const API_BASE_URL = (
+  configuredApiBaseUrl ||
+  (process.env.NODE_ENV === "production"
+    ? "https://applyos-backend-rr8a.onrender.com"
+    : "http://localhost:8000")
+).replace(/\/$/, "");
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {

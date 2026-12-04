@@ -2,6 +2,13 @@ from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+DEFAULT_CORS_ORIGINS = (
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "https://apply-os-black.vercel.app",
+)
+
+
 class Settings(BaseSettings):
     """Application configuration loaded from environment variables."""
 
@@ -15,7 +22,7 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/api/outreach/gmail/callback"
     frontend_url: str = "http://localhost:3000"
-    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    cors_origins: str = ",".join(DEFAULT_CORS_ORIGINS)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -25,7 +32,14 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        configured_origins = [origin.strip() for origin in self.cors_origins.split(",")]
+        return list(
+            dict.fromkeys(
+                origin
+                for origin in (*DEFAULT_CORS_ORIGINS, *configured_origins)
+                if origin
+            )
+        )
 
     @property
     def has_gemini_key(self) -> bool:
