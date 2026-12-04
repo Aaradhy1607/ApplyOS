@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ApplyOS Auto-Filler</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="container">
+      <header class="header">
+        <div class="brand">
+          <div class="logo-badge">A</div>
+          <div>
+            <h1>ApplyOS</h1>
+            <p class="subtitle">Form Auto-Filler &amp; Copilot</p>
+          </div>
+        </div>
+        <span id="status-pill" class="pill pill-muted">Checking...</span>
+      </header>
+
+      <section class="card">
+        <div class="card-row">
+          <div>
+            <div class="label-sm">Profile Vault</div>
+            <div id="profile-summary" class="value-md">Not synced yet</div>
+          </div>
+          <button id="sync-btn" class="btn btn-secondary" type="button">Sync</button>
+        </div>
+        <button id="autofill-btn" class="btn btn-primary btn-full" type="button">
+          Auto-Fill This Page
+        </button>
+        <div id="autofill-result" class="feedback"></div>
+      </section>
+
+      <section class="card">
+        <div class="label-sm">AI Question Answerer</div>
+        <textarea
+          id="question-input"
+          rows="2"
+          placeholder="Paste a form question (e.g. Why do you want to work here?)"
+        ></textarea>
+        <div class="btn-row">
+          <button id="answer-btn" class="btn btn-secondary" type="button">
+            Generate Answer
+          </button>
+          <button id="insert-btn" class="btn btn-outline" type="button" disabled>
+            Insert Focused
+          </button>
+        </div>
+        <textarea
+          id="answer-output"
+          rows="3"
+          placeholder="Generated answer will appear here..."
+        ></textarea>
+      </section>
+
+      <section class="card">
+        <div class="card-row">
+          <div class="label-sm">Job Tracker</div>
+          <button id="save-job-btn" class="btn btn-outline" type="button">
+            Save Current Page
+          </button>
+        </div>
+        <div id="save-job-result" class="feedback"></div>
+      </section>
+
+      <footer class="footer">
+        <label class="label-xs" for="api-url-input">Backend URL</label>
+        <div class="api-row">
+          <input id="api-url-input" type="text" value="http://localhost:8000" />
+          <button id="save-url-btn" class="btn btn-outline" type="button">Save</button>
+        </div>
+      </footer>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>
