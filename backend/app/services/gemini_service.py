@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import math
 import re
 from typing import Any
 
@@ -124,32 +125,113 @@ def _call_gemini_text(prompt: str) -> str | None:
     return None
 
 
+def _normalize_skills(skills: list[str]) -> list[str]:
+    """Strip whitespace, drop empty entries, and deduplicate case-insensitively."""
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in skills:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            normalized.append(cleaned)
+    return normalized
+
+
+def _keyword_in_text(keyword: str, text_lower: str) -> bool:
+    """Match a technical keyword using boundary-aware rules without false substrings."""
+    kw_lower = keyword.strip().lower()
+    if not kw_lower:
+        return False
+    left = r"(?<![\w.])" if (kw_lower[0].isalnum() or kw_lower[0] == "_") else r"(?<!\w)"
+    right = r"(?![\w+#]|\.\w)"
+    pattern = f"{left}{re.escape(kw_lower)}{right}"
+    return re.search(pattern, text_lower) is not None
+
+
+def _parse_valid_match_score(raw_score: Any) -> int | None:
+    """Return a validated integer score in [0, 100], or None if missing/invalid."""
+    if raw_score is None or isinstance(raw_score, bool):
+        return None
+    if isinstance(raw_score, int):
+        return raw_score if 0 <= raw_score <= 100 else None
+    if isinstance(raw_score, float):
+        if not math.isfinite(raw_score) or not raw_score.is_integer():
+            return None
+        score = int(raw_score)
+        return score if 0 <= score <= 100 else None
+    if isinstance(raw_score, str):
+        stripped = raw_score.strip()
+        if re.fullmatch(r"[+-]?\d+", stripped):
+            try:
+                score = int(stripped)
+            except ValueError:
+                return None
+            return score if 0 <= score <= 100 else None
+        return None
+    return None
+
+
+_REQUIRED_TAILOR_LIST_KEYS = (
+    "matched_keywords",
+    "missing_keywords",
+    "highlighted_skills",
+    "tailored_experiences",
+    "recommendations",
+)
+
+
+def _is_usable_cached_tailor(cached: Any) -> bool:
+    """Return True if a cached tailor payload has the minimum structure required by TailorResumeResponse."""
+    if not isinstance(cached, dict):
+        return False
+    if cached.get("ai_mode") not in ("gemini", "template_fallback"):
+        return False
+    if not isinstance(cached.get("tailored_summary"), str) or not isinstance(cached.get("tailored_headline"), str):
+        return False
+    return all(isinstance(cached.get(key), list) for key in _REQUIRED_TAILOR_LIST_KEYS)
+
+
 def _keyword_analysis(profile_skills: list[str], job_description: str) -> tuple[list[str], list[str], int]:
+    """Analyze keyword overlap between normalized profile skills and a job description.
+
+    Returns (matched_keywords, missing_keywords, score). When no keywords are
+    detected in the job description (or the description is empty), returns
+    ([], [], 0); a 0 score with empty keyword lists indicates insufficient
+    keyword evidence rather than proven candidate incompatibility.
+    """
+    if not job_description or not job_description.strip():
+        return [], [], 0
+
     jd_lower = job_description.lower()
-    profile_lower = {s.lower(): s for s in profile_skills}
+    normalized_skills = _normalize_skills(profile_skills)
+    profile_lower = {s.lower(): s for s in normalized_skills}
 
     detected_in_jd: list[str] = []
-    for kw in COMMON_TECH_KEYWORDS:
-        if re.search(rf"(?<!\w){re.escape(kw.lower())}(?!\w)", jd_lower):
+    seen_detected: set[str] = set()
+    for kw in [*COMMON_TECH_KEYWORDS, *normalized_skills]:
+        key = kw.lower()
+        if key in seen_detected:
+            continue
+        if _keyword_in_text(kw, jd_lower):
+            seen_detected.add(key)
             detected_in_jd.append(kw)
 
-    for skill in profile_skills:
-        if skill not in detected_in_jd and skill.lower() in jd_lower:
-            detected_in_jd.append(skill)
+    if not detected_in_jd:
+        return [], [], 0
 
     matched: list[str] = []
     missing: list[str] = []
     for kw in detected_in_jd:
-        if kw.lower() in profile_lower:
-            matched.append(profile_lower[kw.lower()])
+        key = kw.lower()
+        if key in profile_lower:
+            matched.append(profile_lower[key])
         else:
             missing.append(kw)
 
-    if not detected_in_jd:
-        return profile_skills[:6], [], 82
-
-    ratio = len(matched) / max(len(detected_in_jd), 1)
-    score = min(98, max(45, round(52 + ratio * 46)))
+    score = round(100 * len(matched) / len(detected_in_jd))
     return matched, missing, score
 
 
@@ -160,7 +242,7 @@ def tailor_resume(
     job_description: str,
 ) -> dict[str, Any]:
     profile_data = _profile_to_dict(profile)
-    cache_key = "tailor:" + hashlib.sha256(
+    cache_key = "tailor:v2:" + hashlib.sha256(
         json.dumps(
             {
                 "profile": profile_data,
@@ -173,8 +255,17 @@ def tailor_resume(
     ).hexdigest()
 
     cached = cache_client.get_json(cache_key)
-    if cached:
-        return cached
+    if _is_usable_cached_tailor(cached):
+        validated_cached_score = _parse_valid_match_score(cached.get("match_score"))
+        if validated_cached_score is None:
+            det_matched, det_missing, det_score = _keyword_analysis(profile.skills or [], job_description)
+            return {
+                **cached,
+                "match_score": det_score,
+                "matched_keywords": det_matched,
+                "missing_keywords": det_missing,
+            }
+        return {**cached, "match_score": validated_cached_score}
 
     prompt = f"""
 You are an expert ATS resume strategist. Tailor the candidate's existing profile for the target role WITHOUT inventing any fake experience, degrees, companies, or skills they do not have.
@@ -212,11 +303,19 @@ Return ONLY valid JSON with these exact keys:
 
     ai_result = _call_gemini_json(prompt)
     if ai_result and "tailored_summary" in ai_result:
+        validated_score = _parse_valid_match_score(ai_result.get("match_score"))
+        if validated_score is None:
+            matched_keywords, missing_keywords, validated_score = _keyword_analysis(
+                profile.skills or [], job_description
+            )
+        else:
+            matched_keywords = list(ai_result.get("matched_keywords", []))
+            missing_keywords = list(ai_result.get("missing_keywords", []))
         result = {
             "ai_mode": "gemini",
-            "match_score": int(ai_result.get("match_score", 80)),
-            "matched_keywords": list(ai_result.get("matched_keywords", [])),
-            "missing_keywords": list(ai_result.get("missing_keywords", [])),
+            "match_score": validated_score,
+            "matched_keywords": matched_keywords,
+            "missing_keywords": missing_keywords,
             "tailored_headline": str(ai_result.get("tailored_headline", profile.headline)),
             "tailored_summary": str(ai_result.get("tailored_summary", profile.summary)),
             "highlighted_skills": list(ai_result.get("highlighted_skills", profile.skills or [])),
@@ -227,9 +326,10 @@ Return ONLY valid JSON with these exact keys:
         return result
 
     # Deterministic template fallback when GEMINI_API_KEY is not configured
-    skills = profile.skills or []
+    skills = _normalize_skills(profile.skills or [])
     matched, missing, score = _keyword_analysis(skills, job_description)
-    prioritized_skills = matched + [s for s in skills if s not in matched]
+    matched_lower = {s.lower() for s in matched}
+    prioritized_skills = matched + [s for s in skills if s.lower() not in matched_lower]
     target_label = f"{role_title} at {company}".strip() if company else (role_title or "this role")
     skill_snippet = ", ".join(prioritized_skills[:5]) if prioritized_skills else "modern software engineering"
 
