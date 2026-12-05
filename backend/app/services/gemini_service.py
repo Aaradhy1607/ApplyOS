@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import re
+from collections import Counter
 from typing import Any
 
 from google import genai
@@ -194,6 +195,155 @@ def _is_usable_cached_tailor(cached: Any) -> bool:
     return all(isinstance(cached.get(key), list) for key in _REQUIRED_TAILOR_LIST_KEYS)
 
 
+def _ground_highlighted_skills(raw_skills: Any, profile_skills: list[str]) -> list[str]:
+    """Filter generated skills to canonical normalized profile skills, preserving AI ordering."""
+    normalized_profile = _normalize_skills(profile_skills)
+    if not normalized_profile:
+        return []
+
+    profile_by_lower = {skill.lower(): skill for skill in normalized_profile}
+    grounded: list[str] = []
+    seen: set[str] = set()
+
+    if isinstance(raw_skills, list):
+        for item in raw_skills:
+            if not isinstance(item, str):
+                continue
+            cleaned = item.strip()
+            if not cleaned:
+                continue
+            key = cleaned.lower()
+            if key in profile_by_lower and key not in seen:
+                seen.add(key)
+                grounded.append(profile_by_lower[key])
+
+    return grounded if grounded else normalized_profile[:12]
+
+
+_EXPERIENCE_METADATA_FIELDS = ("company", "title", "location", "start_date", "end_date")
+
+
+def _has_contradictory_experience_metadata(
+    ai_item: dict[str, Any],
+    orig: dict[str, Any],
+) -> bool:
+    """Return True if ai_item explicitly contradicts or malforms original experience metadata."""
+    for field in _EXPERIENCE_METADATA_FIELDS:
+        if field not in ai_item or ai_item[field] is None:
+            continue
+        raw_val = ai_item[field]
+        if not isinstance(raw_val, str):
+            return True
+        ai_val = raw_val.strip().lower()
+        if not ai_val:
+            continue
+        orig_raw = orig.get(field)
+        orig_val = orig_raw.strip().lower() if isinstance(orig_raw, str) else ""
+        if ai_val != orig_val:
+            return True
+    return False
+
+
+def _sanitize_tailored_experiences(
+    raw_experiences: Any,
+    original_experiences: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Anchor tailored experiences to original profile records without mutating inputs."""
+    if not original_experiences:
+        return []
+
+    id_counts: Counter[str] = Counter()
+    pair_counts: Counter[tuple[str, str]] = Counter()
+    for orig in original_experiences:
+        if not isinstance(orig, dict):
+            continue
+        raw_id = orig.get("id")
+        if isinstance(raw_id, str) and raw_id.strip():
+            id_counts[raw_id.strip()] += 1
+        company = orig.get("company")
+        title = orig.get("title")
+        if isinstance(company, str) and isinstance(title, str):
+            c_norm = company.strip().lower()
+            t_norm = title.strip().lower()
+            if c_norm and t_norm:
+                pair_counts[(c_norm, t_norm)] += 1
+
+    unique_id_to_idx: dict[str, int] = {}
+    unique_pair_to_idx: dict[tuple[str, str], int] = {}
+    for idx, orig in enumerate(original_experiences):
+        if not isinstance(orig, dict):
+            continue
+        raw_id = orig.get("id")
+        if isinstance(raw_id, str) and raw_id.strip():
+            id_val = raw_id.strip()
+            if id_counts[id_val] == 1:
+                unique_id_to_idx[id_val] = idx
+        company = orig.get("company")
+        title = orig.get("title")
+        if isinstance(company, str) and isinstance(title, str):
+            c_norm = company.strip().lower()
+            t_norm = title.strip().lower()
+            if c_norm and t_norm and pair_counts[(c_norm, t_norm)] == 1:
+                unique_pair_to_idx[(c_norm, t_norm)] = idx
+
+    matched_bullets: dict[int, list[str]] = {}
+    ambiguous_indices: set[int] = set()
+
+    if isinstance(raw_experiences, list):
+        for ai_item in raw_experiences:
+            if not isinstance(ai_item, dict):
+                continue
+
+            raw_id = ai_item.get("id")
+            ai_id = raw_id.strip() if isinstance(raw_id, str) else ""
+
+            orig_idx: int | None = None
+            if ai_id:
+                orig_idx = unique_id_to_idx.get(ai_id)
+                if orig_idx is None:
+                    continue
+            else:
+                company = ai_item.get("company")
+                title = ai_item.get("title")
+                if not isinstance(company, str) or not isinstance(title, str):
+                    continue
+                pair = (company.strip().lower(), title.strip().lower())
+                if not pair[0] or not pair[1]:
+                    continue
+                orig_idx = unique_pair_to_idx.get(pair)
+                if orig_idx is None:
+                    continue
+
+            if orig_idx in matched_bullets or orig_idx in ambiguous_indices:
+                ambiguous_indices.add(orig_idx)
+                matched_bullets.pop(orig_idx, None)
+                continue
+
+            orig_record = original_experiences[orig_idx]
+            if not isinstance(orig_record, dict) or _has_contradictory_experience_metadata(ai_item, orig_record):
+                continue
+
+            raw_bullets = ai_item.get("bullets")
+            if (
+                isinstance(raw_bullets, list)
+                and len(raw_bullets) > 0
+                and all(isinstance(b, str) and b.strip() for b in raw_bullets)
+            ):
+                matched_bullets[orig_idx] = [b.strip() for b in raw_bullets]
+
+    sanitized: list[dict[str, Any]] = []
+    for idx, orig in enumerate(original_experiences):
+        entry = dict(orig)
+        if idx in matched_bullets and idx not in ambiguous_indices:
+            entry["bullets"] = matched_bullets[idx]
+        else:
+            orig_bullets = orig.get("bullets")
+            entry["bullets"] = list(orig_bullets) if isinstance(orig_bullets, list) else []
+        sanitized.append(entry)
+
+    return sanitized
+
+
 def _keyword_analysis(profile_skills: list[str], job_description: str) -> tuple[list[str], list[str], int]:
     """Analyze keyword overlap between normalized profile skills and a job description.
 
@@ -241,8 +391,15 @@ def tailor_resume(
     role_title: str,
     job_description: str,
 ) -> dict[str, Any]:
+    """Tailor a candidate profile for a target role with structural fact grounding.
+
+    Note: Structural grounding guarantees that highlighted_skills and
+    tailored_experiences metadata remain anchored to the candidate profile, but
+    does not verify factual accuracy of free-text rewritten summaries,
+    headlines, or experience bullets.
+    """
     profile_data = _profile_to_dict(profile)
-    cache_key = "tailor:v2:" + hashlib.sha256(
+    cache_key = "tailor:v3:" + hashlib.sha256(
         json.dumps(
             {
                 "profile": profile_data,
@@ -256,6 +413,14 @@ def tailor_resume(
 
     cached = cache_client.get_json(cache_key)
     if _is_usable_cached_tailor(cached):
+        grounded_skills = _ground_highlighted_skills(
+            cached.get("highlighted_skills"),
+            profile.skills or [],
+        )
+        grounded_experiences = _sanitize_tailored_experiences(
+            cached.get("tailored_experiences"),
+            profile.experiences or [],
+        )
         validated_cached_score = _parse_valid_match_score(cached.get("match_score"))
         if validated_cached_score is None:
             det_matched, det_missing, det_score = _keyword_analysis(profile.skills or [], job_description)
@@ -264,8 +429,15 @@ def tailor_resume(
                 "match_score": det_score,
                 "matched_keywords": det_matched,
                 "missing_keywords": det_missing,
+                "highlighted_skills": grounded_skills,
+                "tailored_experiences": grounded_experiences,
             }
-        return {**cached, "match_score": validated_cached_score}
+        return {
+            **cached,
+            "match_score": validated_cached_score,
+            "highlighted_skills": grounded_skills,
+            "tailored_experiences": grounded_experiences,
+        }
 
     prompt = f"""
 You are an expert ATS resume strategist. Tailor the candidate's existing profile for the target role WITHOUT inventing any fake experience, degrees, companies, or skills they do not have.
@@ -318,8 +490,14 @@ Return ONLY valid JSON with these exact keys:
             "missing_keywords": missing_keywords,
             "tailored_headline": str(ai_result.get("tailored_headline", profile.headline)),
             "tailored_summary": str(ai_result.get("tailored_summary", profile.summary)),
-            "highlighted_skills": list(ai_result.get("highlighted_skills", profile.skills or [])),
-            "tailored_experiences": list(ai_result.get("tailored_experiences", profile.experiences or [])),
+            "highlighted_skills": _ground_highlighted_skills(
+                ai_result.get("highlighted_skills"),
+                profile.skills or [],
+            ),
+            "tailored_experiences": _sanitize_tailored_experiences(
+                ai_result.get("tailored_experiences"),
+                profile.experiences or [],
+            ),
             "recommendations": list(ai_result.get("recommendations", [])),
         }
         cache_client.set_json(cache_key, result, ttl_seconds=1800)
@@ -330,13 +508,46 @@ Return ONLY valid JSON with these exact keys:
     matched, missing, score = _keyword_analysis(skills, job_description)
     matched_lower = {s.lower() for s in matched}
     prioritized_skills = matched + [s for s in skills if s.lower() not in matched_lower]
-    target_label = f"{role_title} at {company}".strip() if company else (role_title or "this role")
-    skill_snippet = ", ".join(prioritized_skills[:5]) if prioritized_skills else "modern software engineering"
 
-    tailored_summary = (
-        f"{profile.headline or 'Software Engineer'} targeting the {target_label} position. "
-        f"{profile.summary} Brings hands-on strength in {skill_snippet}."
-    ).strip()
+    headline_clean = (profile.headline or "").strip()
+    summary_clean = (profile.summary or "").strip()
+    role_clean = role_title.strip()
+    company_clean = company.strip()
+    if role_clean and company_clean:
+        target_label = f"{role_clean} at {company_clean}"
+    elif role_clean:
+        target_label = role_clean
+    elif company_clean:
+        target_label = f"role at {company_clean}"
+    else:
+        target_label = ""
+
+    summary_parts: list[str] = []
+    if headline_clean and target_label:
+        summary_parts.append(f"{headline_clean} applying for {target_label}.")
+    elif headline_clean:
+        summary_parts.append(headline_clean if headline_clean.endswith(".") else f"{headline_clean}.")
+    elif target_label:
+        summary_parts.append(f"Applying for {target_label}.")
+
+    if summary_clean:
+        summary_parts.append(summary_clean if summary_clean.endswith(".") else f"{summary_clean}.")
+
+    if prioritized_skills:
+        summary_parts.append(f"Listed profile skills: {', '.join(prioritized_skills[:5])}.")
+
+    tailored_summary = " ".join(summary_parts)
+
+    if headline_clean and prioritized_skills:
+        tailored_headline = f"{headline_clean} | {' · '.join(prioritized_skills[:3])}"
+    elif headline_clean:
+        tailored_headline = headline_clean
+    elif prioritized_skills:
+        tailored_headline = " · ".join(prioritized_skills[:3])
+    elif role_clean:
+        tailored_headline = f"Target Role: {role_clean}"
+    else:
+        tailored_headline = ""
 
     recommendations = []
     if missing:
@@ -356,12 +567,10 @@ Return ONLY valid JSON with these exact keys:
         "match_score": score,
         "matched_keywords": matched,
         "missing_keywords": missing,
-        "tailored_headline": f"{role_title} | {' · '.join(prioritized_skills[:3])}"
-        if role_title and prioritized_skills
-        else (profile.headline or role_title),
+        "tailored_headline": tailored_headline,
         "tailored_summary": tailored_summary,
         "highlighted_skills": prioritized_skills[:12],
-        "tailored_experiences": profile.experiences or [],
+        "tailored_experiences": _sanitize_tailored_experiences(None, profile.experiences or []),
         "recommendations": recommendations,
     }
 
