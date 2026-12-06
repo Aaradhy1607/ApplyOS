@@ -229,7 +229,7 @@ def test_tailor_resume_rejects_invalid_gemini_scores_and_uses_deterministic_fall
     assert result["tailored_summary"] == "Experienced Python engineer."
     assert len(saved_cache) == 1
     cached_key, cached_val = next(iter(saved_cache.items()))
-    assert cached_key.startswith("tailor:v2:")
+    assert cached_key.startswith("tailor:v3:")
     assert cached_val["match_score"] == 50
 
 
