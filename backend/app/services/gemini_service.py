@@ -63,12 +63,116 @@ def _profile_to_dict(profile: UserProfile) -> dict[str, Any]:
     }
 
 
+def _reject_non_finite_constant(value: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant is not allowed: {value}")
+
+
+def _parse_finite_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"Non-finite JSON float value is not allowed: {value}")
+    return parsed
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key is not allowed: {key!r}")
+        result[key] = val
+    return result
+
+
+_STRICT_JSON_DECODER = json.JSONDecoder(
+    parse_constant=_reject_non_finite_constant,
+    parse_float=_parse_finite_float,
+    object_pairs_hook=_reject_duplicate_keys,
+)
+
+
+def _decode_single_json_object(text: str, start_idx: int) -> tuple[dict[str, Any], int]:
+    """Decode a single JSON object at start_idx using strict JSON rules."""
+    obj, end_idx = _STRICT_JSON_DECODER.raw_decode(text, start_idx)
+    if not isinstance(obj, dict):
+        raise ValueError(f"Expected JSON object root, got {type(obj).__name__}")
+    return obj, end_idx
+
+
 def _extract_json_block(text: str) -> dict[str, Any]:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    return json.loads(cleaned)
+    if not isinstance(text, str):
+        raise ValueError("Response text must be a string")
+    cleaned = text.strip().lstrip("\ufeff").strip()
+    if not cleaned:
+        raise ValueError("Response text is empty")
+
+    # 1. Fast path: entire response is valid JSON.
+    try:
+        parsed = _STRICT_JSON_DECODER.decode(cleaned)
+    except json.JSONDecodeError:
+        parsed = None
+    else:
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Expected JSON object root, got {type(parsed).__name__}")
+        return parsed
+
+    # Reject if the response begins with a valid non-object JSON value (e.g. `123 {...}` or `[{"a": 1}]`).
+    try:
+        leading_val, _ = _STRICT_JSON_DECODER.raw_decode(cleaned, 0)
+    except json.JSONDecodeError:
+        pass
+    else:
+        if not isinstance(leading_val, dict):
+            raise ValueError(f"Expected JSON object root, got {type(leading_val).__name__}")
+
+    # 2. Markdown-fenced JSON block (with optional surrounding prose).
+    first_brace = cleaned.find("{")
+    first_bracket = cleaned.find("[")
+    first_delim_candidates = [idx for idx in (first_brace, first_bracket) if idx != -1]
+    first_delim = min(first_delim_candidates) if first_delim_candidates else -1
+
+    any_fence_match = re.search(r"```([^\r\n]*)", cleaned)
+    if any_fence_match and (first_delim == -1 or any_fence_match.start() < first_delim):
+        fence_lang = any_fence_match.group(1).strip().lower()
+        if fence_lang and fence_lang != "json":
+            raise ValueError(f"Unsupported Markdown fence language: {fence_lang!r}")
+        after_fence = any_fence_match.end()
+        brace_idx = cleaned.find("{", after_fence)
+        bracket_idx = cleaned.find("[", after_fence)
+        if bracket_idx != -1 and (brace_idx == -1 or bracket_idx < brace_idx):
+            try:
+                arr_obj, _ = _STRICT_JSON_DECODER.raw_decode(cleaned, bracket_idx)
+                if not isinstance(arr_obj, dict):
+                    raise ValueError(f"Expected JSON object root, got {type(arr_obj).__name__}")
+            except json.JSONDecodeError:
+                pass
+        if brace_idx == -1:
+            raise ValueError("No JSON object found inside Markdown fence")
+        obj, end_idx = _decode_single_json_object(cleaned, brace_idx)
+        trailing = cleaned[end_idx:].lstrip()
+        if not trailing.startswith("```"):
+            raise ValueError("Unclosed Markdown fence in response")
+        trailing = trailing[3:]
+        if "{" in trailing:
+            raise ValueError("Unexpected trailing JSON object syntax after Markdown fence")
+        return obj
+
+    # 3. Single unambiguous JSON object surrounded by ordinary prose.
+    if first_bracket != -1 and (first_brace == -1 or first_bracket < first_brace):
+        try:
+            arr_obj, _ = _STRICT_JSON_DECODER.raw_decode(cleaned, first_bracket)
+            if not isinstance(arr_obj, dict):
+                raise ValueError(f"Expected JSON object root, got {type(arr_obj).__name__}")
+        except json.JSONDecodeError:
+            pass
+
+    if first_brace == -1:
+        raise ValueError("No JSON object found in response")
+
+    obj, end_idx = _decode_single_json_object(cleaned, first_brace)
+    trailing = cleaned[end_idx:]
+    if "{" in trailing:
+        raise ValueError("Unexpected trailing JSON object syntax in response")
+    return obj
 
 
 def _call_gemini_json(prompt: str) -> dict[str, Any] | None:
@@ -85,13 +189,20 @@ def _call_gemini_json(prompt: str) -> dict[str, Any] | None:
                 response_mime_type="application/json",
             ),
         )
-        if not response.text:
+        response_text = getattr(response, "text", None)
+        if not isinstance(response_text, str) or not response_text.strip():
             logger.warning(
                 "Gemini JSON generation returned no text (model=%s); using template fallback.",
                 settings.gemini_model,
             )
             return None
-        return _extract_json_block(response.text)
+        return _extract_json_block(response_text)
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+        logger.warning(
+            "Gemini JSON generation returned invalid JSON (%s; model=%s); using template fallback.",
+            exc,
+            settings.gemini_model,
+        )
     except Exception:
         logger.exception(
             "Gemini JSON generation failed (model=%s); using template fallback.",
@@ -111,19 +222,55 @@ def _call_gemini_text(prompt: str) -> str | None:
             contents=prompt,
             config=types.GenerateContentConfig(temperature=0.45),
         )
-        if not response.text:
+        response_text = getattr(response, "text", None)
+        if not isinstance(response_text, str) or not response_text.strip():
             logger.warning(
                 "Gemini text generation returned no text (model=%s); using template fallback.",
                 settings.gemini_model,
             )
             return None
-        return response.text.strip()
+        return response_text.strip()
     except Exception:
         logger.exception(
             "Gemini text generation failed (model=%s); using template fallback.",
             settings.gemini_model,
         )
     return None
+
+
+def _require_non_empty_str(value: Any) -> str | None:
+    """Return stripped string if value is a non-blank str, else None."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned if cleaned else None
+
+
+def _coerce_str(value: Any, default: str = "") -> str:
+    """Return stripped string if value is a non-blank str, else default."""
+    cleaned = _require_non_empty_str(value)
+    return cleaned if cleaned is not None else default
+
+
+def _coerce_str_list(value: Any) -> list[str]:
+    """Return non-blank stripped strings from an actual list, else empty list."""
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _parse_strict_str_list(value: Any) -> list[str] | None:
+    """Return stripped strings if value is a list of strings, else None."""
+    if not isinstance(value, list):
+        return None
+    cleaned: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            return None
+        stripped = item.strip()
+        if stripped:
+            cleaned.append(stripped)
+    return cleaned
 
 
 def _normalize_skills(skills: list[str]) -> list[str]:
@@ -188,9 +335,14 @@ def _is_usable_cached_tailor(cached: Any) -> bool:
     """Return True if a cached tailor payload has the minimum structure required by TailorResumeResponse."""
     if not isinstance(cached, dict):
         return False
-    if cached.get("ai_mode") not in ("gemini", "template_fallback"):
+    ai_mode = cached.get("ai_mode")
+    if ai_mode not in ("gemini", "template_fallback"):
         return False
-    if not isinstance(cached.get("tailored_summary"), str) or not isinstance(cached.get("tailored_headline"), str):
+    if ai_mode == "gemini" and _require_non_empty_str(cached.get("tailored_summary")) is None:
+        return False
+    if ai_mode == "template_fallback" and not isinstance(cached.get("tailored_summary"), str):
+        return False
+    if not isinstance(cached.get("tailored_headline"), str):
         return False
     return all(isinstance(cached.get(key), list) for key in _REQUIRED_TAILOR_LIST_KEYS)
 
@@ -422,21 +574,35 @@ def tailor_resume(
             profile.experiences or [],
         )
         validated_cached_score = _parse_valid_match_score(cached.get("match_score"))
-        if validated_cached_score is None:
+        cached_matched = _parse_strict_str_list(cached.get("matched_keywords"))
+        cached_missing = _parse_strict_str_list(cached.get("missing_keywords"))
+
+        if validated_cached_score is None or cached_matched is None or cached_missing is None:
             det_matched, det_missing, det_score = _keyword_analysis(profile.skills or [], job_description)
-            return {
-                **cached,
-                "match_score": det_score,
-                "matched_keywords": det_matched,
-                "missing_keywords": det_missing,
-                "highlighted_skills": grounded_skills,
-                "tailored_experiences": grounded_experiences,
-            }
+            final_score = det_score if validated_cached_score is None else validated_cached_score
+            final_matched = det_matched
+            final_missing = det_missing
+        else:
+            final_score = validated_cached_score
+            final_matched = cached_matched
+            final_missing = cached_missing
+
+        cached_summary = (
+            _require_non_empty_str(cached.get("tailored_summary")) or ""
+            if cached.get("ai_mode") == "gemini"
+            else cached.get("tailored_summary", "").strip()
+        )
+
         return {
             **cached,
-            "match_score": validated_cached_score,
+            "match_score": final_score,
+            "matched_keywords": final_matched,
+            "missing_keywords": final_missing,
+            "tailored_headline": _coerce_str(cached.get("tailored_headline"), default=_coerce_str(profile.headline)),
+            "tailored_summary": cached_summary,
             "highlighted_skills": grounded_skills,
             "tailored_experiences": grounded_experiences,
+            "recommendations": _coerce_str_list(cached.get("recommendations")),
         }
 
     prompt = f"""
@@ -474,22 +640,28 @@ Return ONLY valid JSON with these exact keys:
 """.strip()
 
     ai_result = _call_gemini_json(prompt)
-    if ai_result and "tailored_summary" in ai_result:
+    tailored_summary = _require_non_empty_str(ai_result.get("tailored_summary")) if isinstance(ai_result, dict) else None
+    if isinstance(ai_result, dict) and tailored_summary is not None:
         validated_score = _parse_valid_match_score(ai_result.get("match_score"))
-        if validated_score is None:
-            matched_keywords, missing_keywords, validated_score = _keyword_analysis(
-                profile.skills or [], job_description
-            )
+        ai_matched = _parse_strict_str_list(ai_result.get("matched_keywords"))
+        ai_missing = _parse_strict_str_list(ai_result.get("missing_keywords"))
+
+        if validated_score is None or ai_matched is None or ai_missing is None:
+            det_matched, det_missing, det_score = _keyword_analysis(profile.skills or [], job_description)
+            validated_score = det_score if validated_score is None else validated_score
+            matched_keywords = det_matched
+            missing_keywords = det_missing
         else:
-            matched_keywords = list(ai_result.get("matched_keywords", []))
-            missing_keywords = list(ai_result.get("missing_keywords", []))
+            matched_keywords = ai_matched
+            missing_keywords = ai_missing
+
         result = {
             "ai_mode": "gemini",
             "match_score": validated_score,
             "matched_keywords": matched_keywords,
             "missing_keywords": missing_keywords,
-            "tailored_headline": str(ai_result.get("tailored_headline", profile.headline)),
-            "tailored_summary": str(ai_result.get("tailored_summary", profile.summary)),
+            "tailored_headline": _coerce_str(ai_result.get("tailored_headline"), default=_coerce_str(profile.headline)),
+            "tailored_summary": tailored_summary,
             "highlighted_skills": _ground_highlighted_skills(
                 ai_result.get("highlighted_skills"),
                 profile.skills or [],
@@ -498,7 +670,7 @@ Return ONLY valid JSON with these exact keys:
                 ai_result.get("tailored_experiences"),
                 profile.experiences or [],
             ),
-            "recommendations": list(ai_result.get("recommendations", [])),
+            "recommendations": _coerce_str_list(ai_result.get("recommendations")),
         }
         cache_client.set_json(cache_key, result, ttl_seconds=1800)
         return result
@@ -716,15 +888,16 @@ Text:
 """.strip()
 
     ai_result = _call_gemini_json(prompt)
-    if ai_result and "role_title" in ai_result:
+    parsed_role_title = _require_non_empty_str(ai_result.get("role_title")) if isinstance(ai_result, dict) else None
+    if isinstance(ai_result, dict) and parsed_role_title is not None:
         return {
             "ai_mode": "gemini",
-            "company": str(ai_result.get("company", "Unknown Company")),
-            "role_title": str(ai_result.get("role_title", "Software Engineer")),
-            "location": str(ai_result.get("location", "Remote")),
-            "work_mode": str(ai_result.get("work_mode", "Hybrid")),
-            "salary_range": str(ai_result.get("salary_range", "")),
-            "key_skills": list(ai_result.get("key_skills", [])),
+            "company": _coerce_str(ai_result.get("company"), default="Unknown Company"),
+            "role_title": parsed_role_title,
+            "location": _coerce_str(ai_result.get("location"), default="Remote"),
+            "work_mode": _coerce_str(ai_result.get("work_mode"), default="Hybrid"),
+            "salary_range": _coerce_str(ai_result.get("salary_range"), default=""),
+            "key_skills": _coerce_str_list(ai_result.get("key_skills")),
         }
 
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
@@ -783,12 +956,15 @@ Candidate Profile:
 """.strip()
 
     ai_result = _call_gemini_json(prompt)
-    if ai_result and ai_result.get("subject") and ai_result.get("body"):
-        return {
-            "ai_mode": "gemini",
-            "subject": str(ai_result["subject"]).strip(),
-            "body": str(ai_result["body"]).strip(),
-        }
+    if isinstance(ai_result, dict):
+        subject = _require_non_empty_str(ai_result.get("subject"))
+        body = _require_non_empty_str(ai_result.get("body"))
+        if subject is not None and body is not None:
+            return {
+                "ai_mode": "gemini",
+                "subject": subject,
+                "body": body,
+            }
 
     full_name = profile.full_name or f"{profile.first_name} {profile.last_name}".strip() or "Candidate"
     greeting_name = recipient_name.strip() if recipient_name.strip() else "there"
