@@ -12,37 +12,15 @@ from google.genai import types
 from app.config import get_settings
 from app.models import UserProfile
 from app.redis_client import cache_client
+from app.services.skill_matching import (
+    COMMON_TECH_KEYWORDS,
+    analyze_skill_keywords,
+    detect_canonical_skills_in_text,
+    normalize_skills,
+    skill_term_in_text,
+)
 
 logger = logging.getLogger(__name__)
-
-COMMON_TECH_KEYWORDS = [
-    "Python",
-    "TypeScript",
-    "JavaScript",
-    "Next.js",
-    "React",
-    "Tailwind CSS",
-    "FastAPI",
-    "Django",
-    "Node.js",
-    "PostgreSQL",
-    "Redis",
-    "Docker",
-    "Kubernetes",
-    "AWS",
-    "GCP",
-    "GraphQL",
-    "REST APIs",
-    "CI/CD",
-    "Go",
-    "Java",
-    "LLM",
-    "Gemini",
-    "Machine Learning",
-    "System Design",
-    "SQL",
-    "Git",
-]
 
 
 def _profile_to_dict(profile: UserProfile) -> dict[str, Any]:
@@ -275,28 +253,12 @@ def _parse_strict_str_list(value: Any) -> list[str] | None:
 
 def _normalize_skills(skills: list[str]) -> list[str]:
     """Strip whitespace, drop empty entries, and deduplicate case-insensitively."""
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for raw in skills:
-        cleaned = raw.strip()
-        if not cleaned:
-            continue
-        key = cleaned.lower()
-        if key not in seen:
-            seen.add(key)
-            normalized.append(cleaned)
-    return normalized
+    return normalize_skills(skills)
 
 
 def _keyword_in_text(keyword: str, text_lower: str) -> bool:
     """Match a technical keyword using boundary-aware rules without false substrings."""
-    kw_lower = keyword.strip().lower()
-    if not kw_lower:
-        return False
-    left = r"(?<![\w.])" if (kw_lower[0].isalnum() or kw_lower[0] == "_") else r"(?<!\w)"
-    right = r"(?![\w+#]|\.\w)"
-    pattern = f"{left}{re.escape(kw_lower)}{right}"
-    return re.search(pattern, text_lower) is not None
+    return skill_term_in_text(keyword, text_lower)
 
 
 def _parse_valid_match_score(raw_score: Any) -> int | None:
@@ -497,44 +459,8 @@ def _sanitize_tailored_experiences(
 
 
 def _keyword_analysis(profile_skills: list[str], job_description: str) -> tuple[list[str], list[str], int]:
-    """Analyze keyword overlap between normalized profile skills and a job description.
-
-    Returns (matched_keywords, missing_keywords, score). When no keywords are
-    detected in the job description (or the description is empty), returns
-    ([], [], 0); a 0 score with empty keyword lists indicates insufficient
-    keyword evidence rather than proven candidate incompatibility.
-    """
-    if not job_description or not job_description.strip():
-        return [], [], 0
-
-    jd_lower = job_description.lower()
-    normalized_skills = _normalize_skills(profile_skills)
-    profile_lower = {s.lower(): s for s in normalized_skills}
-
-    detected_in_jd: list[str] = []
-    seen_detected: set[str] = set()
-    for kw in [*COMMON_TECH_KEYWORDS, *normalized_skills]:
-        key = kw.lower()
-        if key in seen_detected:
-            continue
-        if _keyword_in_text(kw, jd_lower):
-            seen_detected.add(key)
-            detected_in_jd.append(kw)
-
-    if not detected_in_jd:
-        return [], [], 0
-
-    matched: list[str] = []
-    missing: list[str] = []
-    for kw in detected_in_jd:
-        key = kw.lower()
-        if key in profile_lower:
-            matched.append(profile_lower[key])
-        else:
-            missing.append(kw)
-
-    score = round(100 * len(matched) / len(detected_in_jd))
-    return matched, missing, score
+    """Analyze canonical skill overlap between normalized profile skills and a job description."""
+    return analyze_skill_keywords(profile_skills, job_description)
 
 
 def tailor_resume(
@@ -551,7 +477,7 @@ def tailor_resume(
     headlines, or experience bullets.
     """
     profile_data = _profile_to_dict(profile)
-    cache_key = "tailor:v3:" + hashlib.sha256(
+    cache_key = "tailor:v4:" + hashlib.sha256(
         json.dumps(
             {
                 "profile": profile_data,
@@ -909,9 +835,7 @@ Text:
 
     salary_match = re.search(r"\$\d{2,3}[,\d]*\s*(?:-|to)\s*\$\d{2,3}[,\d]*", raw_text, re.I)
     work_mode = "Remote" if "remote" in raw_text.lower() else ("Hybrid" if "hybrid" in raw_text.lower() else "Onsite")
-    skills_found = [
-        kw for kw in COMMON_TECH_KEYWORDS if re.search(rf"(?<!\w){re.escape(kw.lower())}(?!\w)", raw_text.lower())
-    ]
+    skills_found = detect_canonical_skills_in_text(raw_text)
 
     return {
         "ai_mode": "template_fallback",

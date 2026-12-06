@@ -452,7 +452,7 @@ def test_cached_response_grounds_skills_experiences_and_repairs_score(monkeypatc
     ]
 
 
-def test_cache_key_uses_v3_and_changes_on_all_relevant_profile_updates(monkeypatch):
+def test_cache_key_uses_v4_and_changes_on_all_relevant_profile_updates(monkeypatch):
     seen_keys: list[str] = []
     monkeypatch.setattr(gemini_service.cache_client, "get_json", lambda key: seen_keys.append(key) or None)
     monkeypatch.setattr(
@@ -480,7 +480,7 @@ def test_cache_key_uses_v3_and_changes_on_all_relevant_profile_updates(monkeypat
         tailor_resume(p, "Acme", "Engineer", "Need Python.")
 
     assert len(seen_keys) == len(variants)
-    assert all(k.startswith("tailor:v3:") for k in seen_keys)
+    assert all(k.startswith("tailor:v4:") for k in seen_keys)
     assert len(set(seen_keys)) == len(variants)
 
 
